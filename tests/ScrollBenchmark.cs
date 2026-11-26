@@ -112,7 +112,7 @@ namespace JsonRightClick
             try
             {
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                Native.SetProcessDPIAware(); Application.EnableVisualStyles();
+                Native.InitProcessDpi(); Application.EnableVisualStyles();
                 ViewSettings.NoPersist = true; ViewSettings.Dark = false; ViewSettings.ShowTree = false;
                 ViewSettings.FontName = "Consolas"; ViewSettings.FontSize = 10.5f;
                 MeasureFrameClock();

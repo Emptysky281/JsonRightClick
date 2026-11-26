@@ -130,9 +130,15 @@ namespace JsonRightClick
                 }
                 bool truncated; string enc;
                 string text = Read(path, max, out truncated, out enc);
-                var v = new JsonViewer(text, path, truncated, enc);
-                v.Show();
-                return v;
+                // 资源管理器菜单 / 托盘的打开请求在悬浮按钮的消息里处理（每显示器 DPI）；窗口须按默认 DPI 创建。
+                IntPtr dpi = Native.EnterDefaultDpi();
+                try
+                {
+                    var v = new JsonViewer(text, path, truncated, enc);
+                    v.Show();
+                    return v;
+                }
+                finally { Native.LeaveDpi(dpi); }
             }
             catch (Exception ex)
             {

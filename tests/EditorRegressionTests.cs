@@ -32,10 +32,11 @@ namespace JsonRightClick
             try
             {
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-                Native.SetProcessDPIAware();
+                Native.InitProcessDpi();
                 Application.EnableVisualStyles();
                 ViewSettings.NoPersist = true;
                 ViewSettings.ShowTree = false; ViewSettings.FontName = "Consolas"; ViewSettings.FontSize = 10.5f;
+                Run("viewer DPI context: tray callbacks in the per-monitor float button open complete windows", ViewerDpiContextTests);
                 Run("selection detection: strict evidence, games/canvas, password and 32-bit ranges", StrictSelectionTests);
                 Run("selection detection: bounded workers, errors and MTA isolation", SelectionProbeConcurrencyTests);
                 Run("selection compatibility: IA2 ranges, object samples, hit geometry and fresh evidence", SelectionCompatibilityTests);
@@ -87,6 +88,57 @@ namespace JsonRightClick
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine("FAIL " + ex); return 1; }
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+        [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        // 资源管理器菜单（IPC）、悬浮按钮和钩子回调都经由每显示器 DPI 的悬浮按钮分发。之前已开过窗口
+        // （WinForms 停放窗口为默认 DPI）时，在这种消息里新建的窗口编辑框挂不上窗体：一片空白、关不掉。
+        static void ViewerDpiContextTests()
+        {
+            string file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "jrc-dpi-" + Guid.NewGuid().ToString("N") + ".json");
+            System.IO.File.WriteAllText(file, "{\"from\": \"explorer menu\", \"n\": 1}");
+            var opened = new List<JsonViewer>();
+            using (var parked = new Control())   // 与托盘一样：停放窗口先在默认 DPI 下建好并一直存在
+            using (var floatButton = new FloatButton())
+            {
+                try
+                {
+                    parked.CreateControl();
+                    opened.Add(TrayContext.ShowViewer("{\"already\": \"open\"}"));
+                    Func<JsonViewer>[] entries =
+                    {
+                        () => FileLoader.Open(file, null),                     // 资源管理器第一层菜单 / 经典菜单 / 托盘打开文件
+                        () => TrayContext.ShowViewer("{\"from\": \"selection\"}"), // 悬浮按钮 / 快捷键 / 终端剪贴板
+                        () => FileLoader.Open(file, null),                     // 已有多个窗口时再开
+                    };
+                    foreach (var entry in entries)
+                    {
+                        JsonViewer viewer = null; bool done = false;
+                        floatButton.BeginInvoke(new Action(() => { viewer = entry(); done = true; })); // 真正在悬浮按钮的窗口过程里执行
+                        var timeout = Stopwatch.StartNew();
+                        while (!done && timeout.ElapsedMilliseconds < 5000) { Application.DoEvents(); System.Threading.Thread.Sleep(1); }
+                        Check(done && viewer != null, "viewer opens from the float button's message dispatch");
+                        opened.Add(viewer);
+                        Application.DoEvents();
+                        var box = Box(viewer);
+                        Check(box.IsHandleCreated && Native.Root(box.Handle) == viewer.Handle,
+                            "editor is attached to its own window instead of staying in the WinForms parking window (blank, unclosable viewer)");
+                        Check(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(viewer.Handle), GetWindowDpiAwarenessContext(box.Handle))
+                            && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(viewer.Handle), GetWindowDpiAwarenessContext(opened[0].Handle)),
+                            "viewers use the process DPI awareness regardless of the per-monitor caller");
+                        Check(!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(floatButton.Handle), GetWindowDpiAwarenessContext(viewer.Handle)),
+                            "fixture really runs inside a window with a different DPI awareness");
+                        Check(viewer.Text.Contains("jrc-dpi-") == (box.Text.Contains("explorer menu")), "file and text entries keep their own content");
+                    }
+                }
+                finally
+                {
+                    foreach (var v in opened) if (v != null) v.Dispose();
+                    try { System.IO.File.Delete(file); } catch { }
+                }
+            }
         }
 
         static T WaitForProbe<T>(System.Threading.Tasks.Task<T> task)

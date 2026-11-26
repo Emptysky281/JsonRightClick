@@ -53,7 +53,7 @@ namespace JsonRightClick
                 System.IO.File.WriteAllText(args[2], JsonViewer.SelfTestCopy(System.IO.File.ReadAllText(args[1])));
                 return 0;
             }
-            try { Native.SetProcessDPIAware(); } catch { }
+            Native.InitProcessDpi();
             FontStore.LoadAll();
             if (args.Length == 3 && args[0] == "--uitest")
             {
@@ -902,13 +902,19 @@ namespace JsonRightClick
         {
             // 入口只要求取得文字，不在这里按 JSON 形状/解析成功与否拒绝选区。
             // 无法转换的输入由查看窗口完整展示原文，用户可以编辑后重试。
-            var v = new JsonViewer(text ?? "");
-            v.Show();
-            v.BringToFront();
-            v.Activate();
-            // 悬浮按钮不抢焦点且低级钩子吞掉点击，普通 SetForegroundWindow 可能被系统拒绝。
-            Native.ForceForeground(v.Handle);
-            return v;
+            // 本方法常在悬浮按钮的消息里被调用（每显示器 DPI）；窗口必须按默认 DPI 创建，见 EnterDefaultDpi。
+            IntPtr dpi = Native.EnterDefaultDpi();
+            try
+            {
+                var v = new JsonViewer(text ?? "");
+                v.Show();
+                v.BringToFront();
+                v.Activate();
+                // 悬浮按钮不抢焦点且低级钩子吞掉点击，普通 SetForegroundWindow 可能被系统拒绝。
+                Native.ForceForeground(v.Handle);
+                return v;
+            }
+            finally { Native.LeaveDpi(dpi); }
         }
 
         static void ShowHelp()
@@ -1455,6 +1461,30 @@ namespace JsonRightClick
         {
             if (old == IntPtr.Zero) return;
             try { SetThreadDpiAwarenessContext(old); } catch { }
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
+        static IntPtr startupDpi;
+
+        /// <summary>启动时调用一次：设为系统 DPI 感知，并记下界面线程此时（不在任何窗口消息里）的默认 DPI 上下文</summary>
+        public static void InitProcessDpi()
+        {
+            try { SetProcessDPIAware(); } catch { }
+            try { startupDpi = GetThreadDpiAwarenessContext(); } catch { startupDpi = IntPtr.Zero; } // Win10 1607 之前没有
+        }
+
+        /// <summary>
+        /// 切换当前线程到启动时的默认 DPI 感知，返回旧值交给 LeaveDpi（未调用 InitProcessDpi 或旧系统时什么都不做）。
+        /// 托盘回调经由悬浮按钮（每显示器 DPI v2 窗口）分发时，系统会把线程临时切到每显示器 DPI。
+        /// 在这种上下文里新建查看窗口：窗体是每显示器 DPI，而构造时停放在 WinForms 停放窗口里的编辑框
+        /// 是停放窗口的系统 DPI，两者不同 SetParent 会失败——窗口一片空白、焦点被停放窗口抢走、关不掉。
+        /// （进程级的 GetDpiAwarenessContextForProcess / GetProcessDpiAwareness 在线程切换后也报告每显示器 DPI，不能用）
+        /// </summary>
+        public static IntPtr EnterDefaultDpi()
+        {
+            if (startupDpi == IntPtr.Zero) return IntPtr.Zero;
+            try { return SetThreadDpiAwarenessContext(startupDpi); }
+            catch { return IntPtr.Zero; }
         }
 
         /// <summary>光标所在显示器的 DPI 和工作区（物理像素）</summary>
